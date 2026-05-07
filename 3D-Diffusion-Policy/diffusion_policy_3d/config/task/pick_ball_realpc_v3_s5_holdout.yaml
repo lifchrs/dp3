@@ -1,0 +1,39 @@
+name: pick_ball_realpc_v3_s5_holdout
+
+task_name: ${name}
+
+shape_meta: &shape_meta
+  obs:
+    point_cloud:
+      shape: [4096, 3]
+      type: point_cloud
+    agent_pos:
+      shape: [54]
+      type: low_dim
+  action:
+    shape: [54]
+
+env_runner:
+  _target_: diffusion_policy_3d.env_runner.eval_runner.EvalRunner
+  output_dir: null
+  eval_hdf5: /home/ap977/GRILL/new_project/DATA/pick_ball_pick_ball/episode_0008_20260504_202341.hdf5
+  steps: 800
+  n_pts: 4096
+  use_head_cam: false
+  train_stride: 5
+  log_video: true
+  mujoco_gl: osmesa
+
+# 90 train / 10 holdout (val_ratio=0.10 of 100 = 10 episodes).
+# OurDP3Dataset.get_validation_dataset() returns a dataset that uses the
+# 10 held-out episodes; train.py runs val MSE on it every val_every epochs.
+dataset:
+  _target_: diffusion_policy_3d.dataset.our_dp3_dataset.OurDP3Dataset
+  zarr_path: data/pick_ball_realpc_v3.zarr
+  horizon: ${horizon}
+  pad_before: ${eval:'${n_obs_steps}-1'}
+  pad_after: ${eval:'${n_action_steps}-1'}
+  seed: 42
+  val_ratio: 0.10
+  max_train_episodes: 90
+  frame_stride: 5

@@ -87,7 +87,7 @@ class TrainDP3Workspace:
             RUN_CKPT = True
             verbose = False
         
-        RUN_VALIDATION = False # reduce time cost
+        RUN_VALIDATION = True  # log val_loss every val_every epochs
         
         # resume training
         if cfg.training.resume:

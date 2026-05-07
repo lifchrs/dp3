@@ -1,0 +1,38 @@
+name: pick_ball_realpc_overfit_v2_eval
+
+task_name: ${name}
+
+shape_meta: &shape_meta
+  obs:
+    point_cloud:
+      shape: [4096, 3]
+      type: point_cloud
+    agent_pos:
+      shape: [54]
+      type: low_dim
+  action:
+    shape: [54]
+
+# Run closed-loop eval at every checkpoint (every 20 epochs by default).
+# Evaluates the same episode the overfit training used (episode_0008,
+# selected by seed=42 + max_train_episodes=1).
+env_runner:
+  _target_: diffusion_policy_3d.env_runner.eval_runner.EvalRunner
+  output_dir: null
+  eval_hdf5: /home/ap977/GRILL/new_project/DATA/pick_ball_pick_ball/episode_0008_20260504_202341.hdf5
+  steps: 800
+  n_pts: 4096
+  train_stride: 1
+  use_head_cam: false
+  log_video: true
+  mujoco_gl: osmesa  # EGL fails inside subprocess when parent train.py holds CUDA
+
+dataset:
+  _target_: diffusion_policy_3d.dataset.our_dp3_dataset.OurDP3Dataset
+  zarr_path: data/pick_ball_realpc_v2.zarr
+  horizon: ${horizon}
+  pad_before: ${eval:'${n_obs_steps}-1'}
+  pad_after: ${eval:'${n_action_steps}-1'}
+  seed: 42
+  val_ratio: 0.0
+  max_train_episodes: 1

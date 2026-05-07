@@ -1,0 +1,27 @@
+name: h2h_overfit_v2_s5
+task_name: ${name}
+shape_meta:
+  obs:
+    point_cloud: {shape: [4096, 3], type: point_cloud}
+    agent_pos: {shape: [54], type: low_dim}
+  action: {shape: [54]}
+env_runner:
+  _target_: diffusion_policy_3d.env_runner.eval_runner.EvalRunner
+  output_dir: null
+  eval_hdf5: /home/ap977/GRILL/new_project/DATA/hand_to_hand_transfer_transfer_object/episode_0008_20260501_191348.hdf5
+  steps: 2500
+  n_pts: 4096
+  use_head_cam: false
+  train_stride: 5
+  log_video: true
+  mujoco_gl: osmesa
+dataset:
+  _target_: diffusion_policy_3d.dataset.our_dp3_dataset.OurDP3Dataset
+  zarr_path: data/h2h_transfer_realpc.zarr
+  horizon: ${horizon}
+  pad_before: ${eval:'${n_obs_steps}-1'}
+  pad_after: ${eval:'${n_action_steps}-1'}
+  seed: 42
+  val_ratio: 0.0
+  max_train_episodes: 1
+  frame_stride: 5

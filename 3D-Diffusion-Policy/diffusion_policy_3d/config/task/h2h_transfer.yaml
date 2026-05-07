@@ -1,0 +1,34 @@
+name: h2h_transfer
+
+task_name: ${name}
+
+shape_meta: &shape_meta
+  obs:
+    point_cloud:
+      shape: [512, 3]
+      type: point_cloud
+    agent_pos:
+      shape: [54]
+      type: low_dim
+  action:
+    shape: [54]
+
+env_runner:
+  _target_: diffusion_policy_3d.env_runner.eval_runner.EvalRunner
+  output_dir: null
+  eval_hdf5: /home/ap977/GRILL/new_project/DATA/hand_to_hand_transfer_transfer_object/episode_0001_20260501_190328.hdf5
+  steps: 2500
+  n_pts: 4096
+  use_head_cam: false
+  log_video: true
+  mujoco_gl: osmesa
+
+dataset:
+  _target_: diffusion_policy_3d.dataset.our_dp3_dataset.OurDP3Dataset
+  zarr_path: data/h2h_transfer.zarr
+  horizon: ${horizon}
+  pad_before: ${eval:'${n_obs_steps}-1'}
+  pad_after: ${eval:'${n_action_steps}-1'}
+  seed: 42
+  val_ratio: 0.02
+  max_train_episodes: 90

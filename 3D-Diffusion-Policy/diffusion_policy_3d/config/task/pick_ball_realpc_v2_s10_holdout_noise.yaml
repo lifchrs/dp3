@@ -1,0 +1,53 @@
+name: pick_ball_realpc_v2_s10_holdout_noise
+
+task_name: ${name}
+
+shape_meta: &shape_meta
+  obs:
+    point_cloud:
+      shape: [4096, 3]
+      type: point_cloud
+    agent_pos:
+      shape: [54]
+      type: low_dim
+  action:
+    shape: [54]
+
+env_runner:
+  _target_: diffusion_policy_3d.env_runner.eval_runner.EvalRunner
+  output_dir: null
+  # All 10 holdout episodes (val_mask indices 8/9/19/41/60/68/71/82/94/96).
+  # Aggregated as eval_obj_to_bin_cm_median (primary), mean, p25, success_rate.
+  eval_episodes:
+    - {hdf5: /home/ap977/GRILL/new_project/DATA/pick_ball_pick_ball/episode_0008_20260504_202341.hdf5}
+    - {hdf5: /home/ap977/GRILL/new_project/DATA/pick_ball_pick_ball/episode_0010_20260504_202504.hdf5}
+    - {hdf5: /home/ap977/GRILL/new_project/DATA/pick_ball_pick_ball/episode_0019_20260504_203204.hdf5}
+    - {hdf5: /home/ap977/GRILL/new_project/DATA/pick_ball_pick_ball/episode_0041_20260504_205034.hdf5}
+    - {hdf5: /home/ap977/GRILL/new_project/DATA/pick_ball_pick_ball/episode_0060_20260504_205949.hdf5}
+    - {hdf5: /home/ap977/GRILL/new_project/DATA/pick_ball_pick_ball/episode_0068_20260504_210355.hdf5}
+    - {hdf5: /home/ap977/GRILL/new_project/DATA/pick_ball_pick_ball/episode_0071_20260504_210508.hdf5}
+    - {hdf5: /home/ap977/GRILL/new_project/DATA/pick_ball_pick_ball/episode_0082_20260504_210956.hdf5}
+    - {hdf5: /home/ap977/GRILL/new_project/DATA/pick_ball_pick_ball/episode_0094_20260504_211503.hdf5}
+    - {hdf5: /home/ap977/GRILL/new_project/DATA/pick_ball_pick_ball/episode_0096_20260504_211546.hdf5}
+  steps: 800
+  n_pts: 4096
+  use_head_cam: false
+  train_stride: 10
+  log_video: true
+  mujoco_gl: osmesa
+
+# 90 train / 10 holdout (val_ratio=0.10 of 100 = 10 episodes).
+# OurDP3Dataset.get_validation_dataset() returns a dataset that uses the
+# 10 held-out episodes; train.py runs val MSE on it every val_every epochs.
+dataset:
+  _target_: diffusion_policy_3d.dataset.our_dp3_dataset.OurDP3Dataset
+  zarr_path: data/pick_ball_realpc_v3.zarr
+  horizon: ${horizon}
+  pad_before: ${eval:'${n_obs_steps}-1'}
+  pad_after: ${eval:'${n_action_steps}-1'}
+  seed: 42
+  val_ratio: 0.10
+  max_train_episodes: 90
+  frame_stride: 10
+  state_noise_sigma: 0.05
+  pc_noise_sigma: 0.005

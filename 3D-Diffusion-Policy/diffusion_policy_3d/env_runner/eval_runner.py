@@ -33,7 +33,7 @@ from termcolor import cprint
 from diffusion_policy_3d.env_runner.base_runner import BaseRunner
 from diffusion_policy_3d.policy.base_policy import BasePolicy
 
-DEFAULT_EVAL_PYTHON = "/home/ap977/anaconda3/envs/dp3_eval_uv/bin/python"
+DEFAULT_EVAL_PYTHON = "/home/ap977/anaconda3/envs/vitra/bin/python"
 DEFAULT_CLOSED_LOOP = "/home/ap977/GRILL/new_project/VITRA3D/evaluation/closed_loop_dp3.py"
 
 
@@ -54,6 +54,7 @@ class EvalRunner(BaseRunner):
         physics_substeps: int = 10,
         legacy_state_layout: bool = False,
         use_head_cam: bool = False,
+        action_space: str = "ctrl",
         # Subprocess env
         eval_env_python: str = DEFAULT_EVAL_PYTHON,
         closed_loop_script: str = DEFAULT_CLOSED_LOOP,
@@ -72,6 +73,7 @@ class EvalRunner(BaseRunner):
         self.physics_substeps = int(physics_substeps)
         self.legacy_state_layout = bool(legacy_state_layout)
         self.use_head_cam = bool(use_head_cam)
+        self.action_space = str(action_space)
         self.eval_env_python = str(eval_env_python)
         self.closed_loop_script = str(closed_loop_script)
         self.mujoco_gl = str(mujoco_gl)
@@ -143,8 +145,14 @@ class EvalRunner(BaseRunner):
         return str(ckpt_path)
 
     def _run_closed_loop(self, ckpt_path: str, ep: dict, log_path: str, mp4_path: str) -> int:
-        cmd = [
-            self.eval_env_python, "-u", self.closed_loop_script,
+        """Run a closed-loop eval as its own sbatch job and wait for it to finish.
+
+        This dispatches each eval to a separate GPU node so all 10 can run in
+        true parallel — no GPU mem contention with the training process.
+        """
+        # Build the inner shell command that the sbatch job will run.
+        py_args = [
+            "-u", self.closed_loop_script,
             "--ckpt", ckpt_path,
             "--xml_from_hdf5", ep["xml"],
             "--init_from_hdf5", ep["hdf5"],
@@ -157,20 +165,48 @@ class EvalRunner(BaseRunner):
             "--log_every", "100",
         ]
         if self.chunk_size is not None:
-            cmd += ["--chunk_size", str(self.chunk_size)]
+            py_args += ["--chunk_size", str(self.chunk_size)]
         if self.legacy_state_layout:
-            cmd += ["--legacy_state_layout"]
+            py_args += ["--legacy_state_layout"]
         if self.use_head_cam:
-            cmd += ["--use_head_cam"]
+            py_args += ["--use_head_cam"]
+        if self.action_space and self.action_space != "ctrl":
+            py_args += ["--action_space", self.action_space]
+        cmd_str = " ".join([self.eval_env_python] + [f'"{a}"' if " " in a else a for a in py_args])
 
-        env = os.environ.copy()
-        env["MUJOCO_GL"] = self.mujoco_gl
-        # Make sure subprocess can find our DP3 module
-        dp3_root = "/home/ap977/GRILL/new_project/3D-Diffusion-Policy/3D-Diffusion-Policy"
-        env["PYTHONPATH"] = f"{dp3_root}:{env.get('PYTHONPATH', '')}"
-        with open(log_path, "wb") as f:
-            res = subprocess.run(cmd, env=env, stdout=f, stderr=subprocess.STDOUT)
-        return res.returncode
+        sbatch_script = f"""#!/bin/bash
+#SBATCH --partition=fang,gpu
+#SBATCH --gres=gpu:1
+#SBATCH --constraint=gpu-high|gpu-mid
+#SBATCH --cpus-per-task=4
+#SBATCH --mem=32G
+#SBATCH --time=00:30:00
+#SBATCH --output={log_path}
+#SBATCH --error={log_path}
+export MUJOCO_GL={self.mujoco_gl}
+export PYTHONPATH=/home/ap977/GRILL/new_project/3D-Diffusion-Policy/3D-Diffusion-Policy:${{PYTHONPATH:-}}
+{cmd_str}
+"""
+        # Use --wait to block until the job finishes; --kill-on-invalid-dep guards.
+        # Pipe the script via stdin so we don't need a temp .sbatch file per call.
+        proc = subprocess.run(
+            ["sbatch", "--wait", "--parsable"],
+            input=sbatch_script.encode(),
+            capture_output=True,
+        )
+        if proc.returncode != 0:
+            cprint(f"[EvalRunner] sbatch returned {proc.returncode}: {proc.stderr.decode()[-300:]}", "red")
+            return proc.returncode
+        # parsable → first line is job id
+        job_id = proc.stdout.decode().strip().split(";")[0]
+        # Read job exit code from `sacct`
+        try:
+            sa = subprocess.run(["sacct", "-j", job_id, "--format=ExitCode", "-n", "-X"],
+                                capture_output=True, text=True)
+            ec = sa.stdout.strip().split(":")[0] or "0"
+            return int(ec)
+        except Exception:
+            return 0
 
     @staticmethod
     def _parse_log(log_path: str) -> dict:
@@ -200,33 +236,54 @@ class EvalRunner(BaseRunner):
 
         ckpt_path = self._save_temp_ckpt(policy)
         per_ep = []
-        for i, ep in enumerate(self.eval_episodes):
+
+        # Run subprocesses in parallel — they're osmesa CPU rendering bound,
+        # so multiple can share the GPU without much contention.
+        from concurrent.futures import ThreadPoolExecutor, as_completed
+        cprint(
+            f"[EvalRunner] launching {len(self.eval_episodes)} closed-loop evals in parallel "
+            f"(steps={self.steps})",
+            "cyan",
+        )
+
+        def _one_eval(ep: dict):
             tag = ep["name"]
             log_path = os.path.join(self.output_dir, f"eval_{tag}.log")
             mp4_path = os.path.join(self.output_dir, f"eval_{tag}.mp4")
-            cprint(f"[EvalRunner] running closed-loop on {tag} (steps={self.steps})", "cyan")
             rc = self._run_closed_loop(ckpt_path, ep, log_path, mp4_path)
             parsed = self._parse_log(log_path)
-            obj_to_bin_cm = (
+            d_cm = (
                 float(np.linalg.norm(parsed["obj_xyz"][:2] - parsed["bin_xyz"][:2])) * 100
-                if parsed["ok"]
-                else float("nan")
+                if parsed["ok"] else float("nan")
             )
-            cprint(
-                f"[EvalRunner] {tag}: rc={rc} success={parsed['success']:.0f}  "
-                f"obj→bin={obj_to_bin_cm:.1f}cm",
-                "green" if parsed["success"] > 0 else "yellow",
-            )
-            per_ep.append((tag, parsed["success"], obj_to_bin_cm, mp4_path, log_path))
+            return (tag, parsed["success"], d_cm, mp4_path, log_path, rc)
+
+        # Each eval is now its own sbatch job on a separate GPU node — no
+        # contention with training, so we can dispatch all in parallel.
+        max_par = max(1, len(self.eval_episodes))
+        with ThreadPoolExecutor(max_workers=max_par) as ex:
+            futures = [ex.submit(_one_eval, ep) for ep in self.eval_episodes]
+            for fut in as_completed(futures):
+                tag, suc, d_cm, mp4, log, rc = fut.result()
+                cprint(
+                    f"[EvalRunner] {tag}: rc={rc} success={suc:.0f}  obj→bin={d_cm:.1f}cm",
+                    "green" if suc > 0 else "yellow",
+                )
+                per_ep.append((tag, suc, d_cm, mp4, log))
 
         # Aggregate
         n = len(per_ep)
         sr = float(np.mean([x[1] for x in per_ep]))
-        med_d = float(np.nanmedian([x[2] for x in per_ep]))
+        d_arr = np.array([x[2] for x in per_ep], dtype=float)
+        med_d = float(np.nanmedian(d_arr))
+        mean_d = float(np.nanmean(d_arr))
+        p25_d = float(np.nanpercentile(d_arr, 25))
         log_data: Dict = {
             "test_mean_score": sr,
             "eval_success_rate": sr,
             "eval_obj_to_bin_cm_median": med_d,
+            "eval_obj_to_bin_cm_mean": mean_d,
+            "eval_obj_to_bin_cm_p25": p25_d,
         }
         for tag, suc, d, _, _ in per_ep:
             log_data[f"eval/{tag}/success"] = suc

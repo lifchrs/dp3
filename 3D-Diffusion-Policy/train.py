@@ -250,8 +250,8 @@ class TrainDP3Workspace:
                 policy = self.ema_model
             policy.eval()
 
-            # run rollout
-            if (self.epoch % cfg.training.rollout_every) == 0 and RUN_ROLLOUT and env_runner is not None:
+            # run rollout — skip epoch 0 (untrained model), then every rollout_every epochs
+            if self.epoch > 0 and (self.epoch % cfg.training.rollout_every) == 0 and RUN_ROLLOUT and env_runner is not None:
                 t3 = time.time()
                 # runner_log = env_runner.run(policy, dataset=dataset)
                 runner_log = env_runner.run(policy)
@@ -301,7 +301,11 @@ class TrainDP3Workspace:
 
             if env_runner is None:
                 step_log['test_mean_score'] = - train_loss
-                
+            # When rollout is skipped (epoch 0, or off-cadence), use -train_loss as a
+            # stand-in so topk-by-test_mean_score can still rank checkpoints.
+            if 'test_mean_score' not in step_log:
+                step_log['test_mean_score'] = - train_loss
+
             # checkpoint
             if (self.epoch % cfg.training.checkpoint_every) == 0 and cfg.checkpoint.save_ckpt:
                 # checkpointing

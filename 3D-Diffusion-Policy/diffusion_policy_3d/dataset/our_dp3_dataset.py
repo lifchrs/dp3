@@ -82,18 +82,27 @@ class OurDP3Dataset(BaseDataset):
         self.horizon = horizon
         self.pad_before = pad_before
         self.pad_after = pad_after
+        self.val_ratio = float(val_ratio)
 
     def get_validation_dataset(self):
+        # When val_ratio == 0 (overfit configs), there are no held-out episodes.
+        # Returning the inverted train mask in that case gives a "validation set"
+        # that is everything-NOT-training (e.g. 99 of 100 episodes for an
+        # overfit-1-episode config), turning each val pass into a multi-minute
+        # OOD scan and dwarfing the actual training compute. Instead, validate
+        # on the training episodes themselves — train MSE == val MSE is the
+        # right invariant for overfit, and it's cheap.
         val_set = copy.copy(self)
         s = self.frame_stride
+        val_episode_mask = self.train_mask if self.val_ratio == 0.0 else ~self.train_mask
         val_set.sampler = SequenceSampler(
             replay_buffer=self.replay_buffer,
             sequence_length=int(self.horizon * s),
             pad_before=int(self.pad_before * s),
             pad_after=int(self.pad_after * s),
-            episode_mask=~self.train_mask,
+            episode_mask=val_episode_mask,
         )
-        val_set.train_mask = ~self.train_mask
+        val_set.train_mask = val_episode_mask
         return val_set
 
     def get_normalizer(self, mode: str = "limits", **kwargs):
